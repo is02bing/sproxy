@@ -96,8 +96,9 @@ typedef struct tunnel_t {
 
 /**
  * initialize ssh tunnel: connect, handshake, authenticate (blocking).
- * after init, session is set to non-blocking for event loop.
- * also starts keepalive timer and initializes reconnect timer.
+ * after a successful connection, session is set to non-blocking for event loop.
+ * initial network/handshake/auth failures schedule reconnect and return success
+ * with connected=0; invalid host or libssh2 initialization failure returns -1.
  */
 int  ssh_tunnel_init(tunnel_t *tunnel, struct event_base *base,
                      const char *host, int port,

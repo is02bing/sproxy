@@ -14,7 +14,7 @@ type SharedBool = Arc<AtomicBool>;
 /// 从 /etc/resolv.conf 解析 nameserver
 ///
 /// 仅保留 IPv4 nameserver：nft dns_addrs set 类型为 ipv4_addr，DNS 劫持规则
-/// 仅匹配 ipv4 流量（`ip daddr @dns_addrs`），IPv6 nameserver 无法写入 set
+/// 仅匹配 ipv4 流量（`ip addr @dns_addrs`），IPv6 nameserver 无法写入 set
 /// 也无法被劫持，故排除。同时跳过 127.x loopback 本地 DNS。
 pub fn parse_resolv_nameservers(path: &str) -> Vec<String> {
     let content = match fs::read_to_string(path) {

@@ -270,6 +270,13 @@ int ssh_tunnel_init(tunnel_t *tunnel, struct event_base *base,
 	tunnel->base = base;
 	tunnel->keepalive_interval = SSH_KEEPALIVE_INTERVAL;
 
+	/* 主改动：原逻辑首次连接失败会退出整个 C 事件循环，只有运行中断线才能重连。
+	 * 在首次连接前初始化重连/保活定时器，使首次失败也能保留 tunnel 并调度重连。 */
+	evtimer_set(&tunnel->keepalive_timer, ssh_tunnel_keepalive_cb, tunnel);
+	event_base_set(base, &tunnel->keepalive_timer);
+	evtimer_set(&tunnel->reconnect_timer, ssh_tunnel_reconnect_cb, tunnel);
+	event_base_set(base, &tunnel->reconnect_timer);
+
 	//parse server address
 	tunnel->server_addr.sin_family = AF_INET;
 	tunnel->server_addr.sin_port = htons(port);
@@ -281,11 +288,18 @@ int ssh_tunnel_init(tunnel_t *tunnel, struct event_base *base,
 	strncpy(tunnel->username, username, sizeof(tunnel->username) - 1);
 	strncpy(tunnel->key_file, key_file, sizeof(tunnel->key_file) - 1);
 
+	// libssh2 初始化失败属于不可重试错误；其余连接阶段失败统一进入重连路径
+	rc = libssh2_init(0);
+	if (rc) {
+		ERROR("ssh: libssh2_init() failed: %d", rc);
+		return -1;
+	}
+
 	// create socket
 	tunnel->ssh_fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (tunnel->ssh_fd < 0) {
 		ERROR("ssh: socket() failed");
-		return -1;
+		goto fail;
 	}
 
 	//set connect timeout (300s)
@@ -297,13 +311,6 @@ int ssh_tunnel_init(tunnel_t *tunnel, struct event_base *base,
 	rc = connect(tunnel->ssh_fd, (struct sockaddr *)&tunnel->server_addr, sizeof(tunnel->server_addr));
 	if (rc < 0) {
 		ERROR("ssh: connect to %s:%d failed: %s", host, port, strerror(errno));
-		goto fail;
-	}
-
-	// init libssh2
-	rc = libssh2_init(0);
-	if (rc) {
-		ERROR("ssh: libssh2_init() failed: %d", rc);
 		goto fail;
 	}
 
@@ -367,15 +374,9 @@ int ssh_tunnel_init(tunnel_t *tunnel, struct event_base *base,
 	evtimer_set(&tunnel->read_rearm_timer, ssh_tunnel_rearm_read_cb, tunnel);
 	event_base_set(base, &tunnel->read_rearm_timer);
 
-	// initialize keepalive timer
-	evtimer_set(&tunnel->keepalive_timer, ssh_tunnel_keepalive_cb, tunnel);
-	event_base_set(base, &tunnel->keepalive_timer);
+	// start keepalive timer (initialized before the initial connection)
 	struct timeval ktv = { .tv_sec = tunnel->keepalive_interval, .tv_usec = 0 };
 	evtimer_add(&tunnel->keepalive_timer, &ktv);
-
-	// initialize reconnect timer (not started yet)
-	evtimer_set(&tunnel->reconnect_timer, ssh_tunnel_reconnect_cb, tunnel);
-	event_base_set(base, &tunnel->reconnect_timer);
 
 	tunnel->connected = 1;
 	tunnel->keepalive_missed = 0;
@@ -392,7 +393,15 @@ fail:
 		close(tunnel->ssh_fd);
 		tunnel->ssh_fd = -1;
 	}
-	return -1;
+
+	// 首次失败不再向上返回致命错误，由事件循环执行与运行中断线相同的重连流程
+	tunnel->connected = 0;
+	tunnel->reconnect_delay = SSH_RECONNECT_MIN_DELAY;
+	tunnel->reconnect_attempts = 0;
+	struct timeval rtv = { .tv_sec = tunnel->reconnect_delay, .tv_usec = 0 };
+	evtimer_add(&tunnel->reconnect_timer, &rtv);
+	INFO("ssh: initial connection failed, reconnect scheduled in %ds", tunnel->reconnect_delay);
+	return 0;
 }
 
 void ssh_tunnel_term(tunnel_t *tunnel)

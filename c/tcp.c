@@ -716,8 +716,8 @@ int proxy_tcp_init(proxy_tcp_t* proxy,
 		proxy->tunnel->on_state_change  = on_tunnel_state_change;
 		proxy->tunnel->cb_ctx = NULL;
 
-		/* ssh_tunnel_init 成功时已置 connected=1，但此时回调刚注册，
-		 * 需显式通知 Rust 侧初始就绪状态（运行时重连/断连由 tunnel.c 通知）。 */
+		/* 首次连接可能尚未就绪；回调注册后显式同步初始状态，
+		 * 后续重连/断连由 tunnel.c 通知。 */
 		on_tunnel_state_change(proxy->tunnel->connected, NULL);
 
 		INFO("upstream: ssh://%s:%d", ssh_host, ssh_port);
